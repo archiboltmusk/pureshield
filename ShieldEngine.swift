@@ -1,11 +1,14 @@
 import Foundation
 import AppKit
+import ServiceManagement
 
 enum ShieldConfig {
     static let beginMarker = "# BEGIN PURESHIELD MANAGED BLOCK"
     static let endMarker = "# END PURESHIELD MANAGED BLOCK"
     static let daemonLabel = "com.anupam.pureshield.watchdog"
     static let daemonPlistPath = "/Library/LaunchDaemons/com.anupam.pureshield.watchdog.plist"
+    static let dohDaemonLabel = "com.anupam.pureshield.doh"
+    static let dohDaemonPlistPath = "/Library/LaunchDaemons/com.anupam.pureshield.doh.plist"
     static let supportDir = "/Library/Application Support/PureShield"
     static let watchdogScriptPath = "/Library/Application Support/PureShield/watchdog.sh"
     static let hostsBlockPath = "/Library/Application Support/PureShield/hosts.block"
@@ -88,6 +91,12 @@ enum ProtectionLevel {
     }
 }
 
+enum BusyAction {
+    case none
+    case enabling
+    case disabling
+}
+
 struct ShieldStatus {
     var dnsActive: Bool = false
     var activeDNSProviderName: String = "System Default"
@@ -101,6 +110,8 @@ struct ShieldStatus {
     var configImmutable: Bool = false
     var extensionGenerated: Bool = false
     var encryptedDNSProxy: String? = nil
+    var encryptedDNSRunning: Bool = false
+    var browserBreakdown: String = "" 
     var hostsActive: Bool = false
     var safeSearchActive: Bool = false
     var blockedDomainCount: Int = 0
@@ -152,6 +163,10 @@ final class ShieldEngine: ObservableObject {
     @Published var webhookURL: String = ""
     @Published var nextDNSID: String = ""
     @Published var isBusy: Bool = false
+    @Published var busyAction: BusyAction = .none
+    @Published var showDisableGate: Bool = false
+    @Published var disableReason: String = ""
+    @Published var launchAtLogin: Bool = false
     @Published var busyText: String = ""
     @Published var lastMessage: String? = nil
     @Published var isError: Bool = false
@@ -191,6 +206,7 @@ final class ShieldEngine: ObservableObject {
         nextDNSID = defaults.string(forKey: nextDNSKey) ?? ""
         lockProfileRemoval = defaults.bool(forKey: lockRemovalKey)
         hasCompletedOnboarding = defaults.bool(forKey: onboardingKey) || (defaults.object(forKey: streakKey) != nil)
+        launchAtLogin = (SMAppService.mainApp.status == .enabled)
         if let d = defaults.object(forKey: streakKey) as? Date {
             streakStartDate = d
         } else {
@@ -321,6 +337,129 @@ final class ShieldEngine: ObservableObject {
         setMessage("Generated & copied private ntfy topic. Subscribe on your phone, then click Test.", error: false)
     }
 
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+                launchAtLogin = true
+                setMessage("PureShield will launch automatically at login.", error: false)
+            } else {
+                try SMAppService.mainApp.unregister()
+                launchAtLogin = false
+                setMessage("Launch at login turned off.", error: false)
+            }
+        } catch {
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            setMessage("Could not update Launch at Login: \(error.localizedDescription)", error: true)
+        }
+    }
+
+    func installCloudflaredDoH() {
+        guard !isBusy else { return }
+        let fm = FileManager.default
+        guard let binPath = ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"].first(where: { fm.fileExists(atPath: $0) }) else {
+            setMessage("Install cloudflared first via Homebrew.", error: true)
+            return
+        }
+        isBusy = true
+        busyAction = .enabling
+        busyText = "Starting encrypted DoH proxy…"
+        Task {
+            let upstream = "https://family.cloudflare-dns.com/dns-query"
+            let result = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
+                let tmpScript = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("pureshield_doh_\(UUID().uuidString).sh")
+                let tmpPlist = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("pureshield_doh_\(UUID().uuidString).plist")
+                let plist = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>Label</key>
+                    <string>\(ShieldConfig.dohDaemonLabel)</string>
+                    <key>ProgramArguments</key>
+                    <array>
+                        <string>\(binPath)</string>
+                        <string>proxy-dns</string>
+                        <string>--address</string>
+                        <string>127.0.0.1</string>
+                        <string>--port</string>
+                        <string>53</string>
+                        <string>--upstream</string>
+                        <string>\(upstream)</string>
+                    </array>
+                    <key>RunAtLoad</key>
+                    <true/>
+                    <key>KeepAlive</key>
+                    <true/>
+                    <key>StandardErrorPath</key>
+                    <string>/var/log/pureshield-doh.err</string>
+                </dict>
+                </plist>
+                """
+                let script = """
+                #!/bin/bash
+                set -e
+                cp '\(tmpPlist.path)' '\(ShieldConfig.dohDaemonPlistPath)'
+                chown root:wheel '\(ShieldConfig.dohDaemonPlistPath)'
+                chmod 644 '\(ShieldConfig.dohDaemonPlistPath)'
+                /bin/launchctl bootout system '\(ShieldConfig.dohDaemonPlistPath)' 2>/dev/null || true
+                /bin/launchctl bootstrap system '\(ShieldConfig.dohDaemonPlistPath)' 2>/dev/null || /bin/launchctl load -w '\(ShieldConfig.dohDaemonPlistPath)' || true
+                """
+                do {
+                    try plist.write(to: tmpPlist, atomically: true, encoding: .utf8)
+                    try script.write(to: tmpScript, atomically: true, encoding: .utf8)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpScript.path)
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+                let out = Self.runPrivilegedScript(tmpScript.path)
+                try? FileManager.default.removeItem(at: tmpScript)
+                try? FileManager.default.removeItem(at: tmpPlist)
+                return out
+            }.value
+            self.isBusy = false
+            self.busyAction = .none
+            self.busyText = ""
+            self.refreshStatus()
+            if result.0 {
+                self.setMessage("Encrypted cloudflared DoH proxy daemon installed (127.0.0.1:53).", error: false)
+            } else {
+                self.setMessage(result.1, error: true)
+            }
+        }
+    }
+
+    func removeCloudflaredDoH() {
+        guard !isBusy else { return }
+        isBusy = true
+        busyAction = .disabling
+        busyText = "Stopping DoH proxy…"
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
+                let tmpScript = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("pureshield_doh_rm_\(UUID().uuidString).sh")
+                let script = """
+                #!/bin/bash
+                /bin/launchctl bootout system '\(ShieldConfig.dohDaemonPlistPath)' 2>/dev/null || /bin/launchctl unload '\(ShieldConfig.dohDaemonPlistPath)' 2>/dev/null || true
+                rm -f '\(ShieldConfig.dohDaemonPlistPath)'
+                """
+                do {
+                    try script.write(to: tmpScript, atomically: true, encoding: .utf8)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpScript.path)
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+                let out = Self.runPrivilegedScript(tmpScript.path)
+                try? FileManager.default.removeItem(at: tmpScript)
+                return out
+            }.value
+            self.isBusy = false
+            self.busyAction = .none
+            self.busyText = ""
+            self.refreshStatus()
+            self.setMessage(result.0 ? "Encrypted DoH proxy daemon stopped." : result.1, error: !result.0)
+        }
+    }
+
     func copyEncryptedDNSSetup() {
         let cmd = "brew install cloudflared"
         NSPasteboard.general.clearContents()
@@ -341,7 +480,7 @@ final class ShieldEngine: ObservableObject {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
-            req.httpBody = "PureShield v5.0 test alert — tamper notifications are working.".data(using: .utf8)
+            req.httpBody = "PureShield v5.1 test alert — tamper notifications are working.".data(using: .utf8)
             do {
                 let (_, response) = try await URLSession.shared.data(for: req)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
@@ -627,6 +766,7 @@ final class ShieldEngine: ObservableObject {
         ]
         var installedCount = 0
         var lockedCount = 0
+        var breakdownParts: [String] = []
         for item in installedMap {
             if FileManager.default.fileExists(atPath: item.path) {
                 installedCount += 1
@@ -643,7 +783,13 @@ final class ShieldEngine: ObservableObject {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if defaultsOut == "off" { locked = true }
                 }
-                if locked { lockedCount += 1 }
+                let label = URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent
+                if locked {
+                    lockedCount += 1
+                    breakdownParts.append("\(label) ✓")
+                } else {
+                    breakdownParts.append("\(label) ✗")
+                }
             }
         }
         if FileManager.default.fileExists(atPath: "/Applications/Firefox.app") {
@@ -664,11 +810,15 @@ final class ShieldEngine: ObservableObject {
             if ffLocked {
                 next.firefoxPolicyActive = true
                 lockedCount += 1
+                breakdownParts.append("Firefox ✓")
+            } else {
+                breakdownParts.append("Firefox ✗")
             }
         }
         next.installedBrowserCount = installedCount
         next.lockedBrowserCount = lockedCount
         next.browserPolicyActive = (installedCount > 0 && lockedCount == installedCount) || (installedCount == 0 && profileInstalled)
+        next.browserBreakdown = breakdownParts.isEmpty ? "No Chromium/Firefox apps detected" : breakdownParts.joined(separator: ", ") + " — Safari uses system DNS" 
 
         let knownVPNs = ["ProtonVPN.app", "NordVPN.app", "Mullvad VPN.app", "Cloudflare WARP.app", "Windscribe.app", "ExpressVPN.app", "Surfshark.app"]
         next.installedVPNApps = knownVPNs.compactMap { name in
@@ -733,7 +883,7 @@ final class ShieldEngine: ObservableObject {
 
         if next.watchdogActive,
            let wd = try? String(contentsOfFile: ShieldConfig.watchdogScriptPath, encoding: .utf8) {
-            next.watchdogOutdated = !wd.contains("PureShield v5.0")
+            next.watchdogOutdated = !wd.contains("PureShield v5.1")
         }
         if FileManager.default.fileExists(atPath: ShieldConfig.configPath) {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: ShieldConfig.configPath),
@@ -747,6 +897,7 @@ final class ShieldEngine: ObservableObject {
         for proxyPath in ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", "/opt/homebrew/bin/dnscrypt-proxy", "/opt/homebrew/bin/nextdns"] {
             if fm.fileExists(atPath: proxyPath) {
                 next.encryptedDNSProxy = URL(fileURLWithPath: proxyPath).lastPathComponent
+                next.encryptedDNSRunning = fm.fileExists(atPath: ShieldConfig.dohDaemonPlistPath)
                 break
             }
         }
@@ -789,6 +940,7 @@ final class ShieldEngine: ObservableObject {
     func enableFullProtection() {
         guard !isBusy else { return }
         isBusy = true
+        busyAction = .enabling
         busyText = fetchCommunityBlocklist ? "Downloading live NSFW blocklist…" : "Preparing protection…"
         lastMessage = nil
         savePreferences()
@@ -954,6 +1106,7 @@ final class ShieldEngine: ObservableObject {
             }.value
 
             self.isBusy = false
+            self.busyAction = .none
             self.busyText = ""
             self.refreshStatus()
             if result.0 {
@@ -979,8 +1132,12 @@ final class ShieldEngine: ObservableObject {
             return
         }
         isBusy = true
-        busyText = "Removing system locks…"
+        busyAction = .disabling
+        busyText = "Removing…"
         lastMessage = nil
+        let reasonText = disableReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        showDisableGate = false
+        disableReason = "" 
 
         let services = status.activeNetworkServices.isEmpty ? ["Wi-Fi"] : status.activeNetworkServices
         let cleanedWebhook = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -997,7 +1154,8 @@ final class ShieldEngine: ObservableObject {
 
                 if !cleanedWebhook.isEmpty {
                     let esc = cleanedWebhook.replacingOccurrences(of: "'", with: "'\\''")
-                    lines.append("/usr/bin/curl -fsS --max-time 6 -X POST -d 'PureShield disabled on macOS' '\(esc)' >/dev/null 2>&1 || true")
+                    let msg = reasonText.isEmpty ? "PureShield disabled on macOS" : "PureShield disabled: \(reasonText.replacingOccurrences(of: "'", with: ""))"
+                    lines.append("/usr/bin/curl -fsS --max-time 6 -X POST -d '\(msg)' '\(esc)' >/dev/null 2>&1 || true")
                 }
 
                 lines.append("rm -f '\(ShieldConfig.daemonPlistPath)' '\(ShieldConfig.watchdogScriptPath)' '\(ShieldConfig.hostsBlockPath)' '\(ShieldConfig.blocklistCachePath)' '\(ShieldConfig.customDomainsFilePath)' '\(ShieldConfig.configPath)'")
@@ -1045,6 +1203,7 @@ final class ShieldEngine: ObservableObject {
             }.value
 
             self.isBusy = false
+            self.busyAction = .none
             self.busyText = ""
             if result.0 {
                 self.setMessage("Watchdog removed, browser policies cleared & DNS reset.", error: false)
@@ -1134,7 +1293,7 @@ final class ShieldEngine: ObservableObject {
         let escapedHook = webhookURL.replacingOccurrences(of: "'", with: "'\\''")
         return """
         #!/bin/bash
-        # PureShield v5.0 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
+        # PureShield v5.1 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
         BLOCK_FILE="\(ShieldConfig.hostsBlockPath)"
         CACHE_FILE="\(ShieldConfig.blocklistCachePath)"
         CUSTOM_FILE="\(ShieldConfig.customDomainsFilePath)"

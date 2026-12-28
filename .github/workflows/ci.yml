@@ -1,0 +1,45 @@
+name: PureShield CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  macos-build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile & sign PureShield.app
+        run: |
+          mkdir -p build/PureShield.app/Contents/MacOS build/PureShield.app/Contents/Resources
+          cp Info.plist build/PureShield.app/Contents/Info.plist
+          cp AppIcon.icns build/PureShield.app/Contents/Resources/AppIcon.icns
+          swiftc -O -parse-as-library \
+            -framework SwiftUI -framework AppKit -framework Combine -framework UniformTypeIdentifiers -framework ServiceManagement \
+            PureShieldApp.swift ContentView.swift ShieldEngine.swift \
+            -o build/PureShield.app/Contents/MacOS/PureShield
+          codesign --force --deep --sign - build/PureShield.app
+          codesign --verify --deep --strict build/PureShield.app
+
+  linux-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check linux/pureshield.sh
+        run: bash -n linux/pureshield.sh
+
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse check PowerShell scripts
+        shell: pwsh
+        run: |
+          $errors = $null
+          foreach ($f in @("windows/PureShield-Setup.ps1", "windows/PureShield-Disable.ps1")) {
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { throw "Syntax errors in $f : $errors" }
+          }
+          Write-Host "PowerShell parse OK"

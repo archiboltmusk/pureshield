@@ -13,7 +13,7 @@ struct PureShieldApp: App {
 
         MenuBarExtra {
             VStack(alignment: .leading, spacing: 6) {
-                Text("PureShield v5.0 — \(engine.status.level.title)")
+                Text("PureShield v5.1 — \(engine.status.level.title)")
                     .font(.headline)
                 Text("Streak: \(engine.streakDays)d \(engine.streakHours)h")
                     .font(.caption)

@@ -313,35 +313,7 @@ struct ContentView: View {
                 .padding(.bottom, 8)
             }
 
-            if engine.activeTab == 0 && (engine.status.watchdogOutdated || (engine.status.watchdogActive && !engine.status.configImmutable)) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                        .foregroundColor(.orange)
-                    Text("Live daemon or config.json lock is outdated — click Enable / Update All 4 Layers to deploy v5.0.")
-                        .font(.caption2)
-                        .lineLimit(2)
-                    Spacer()
-                }
-                .padding(8)
-                .liquidGlass(cornerRadius: 10, tint: .orange, borderOpacity: 0.28)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
-            }
 
-            if engine.activeTab == 0 && (engine.status.vpnDetected || !engine.status.installedVPNApps.isEmpty) {
-                HStack(spacing: 6) {
-                    Image(systemName: "network.badge.shield.half.filled")
-                        .foregroundColor(.orange)
-                    Text(vpnWarningText)
-                        .font(.caption2)
-                        .lineLimit(2)
-                    Spacer()
-                }
-                .padding(8)
-                .liquidGlass(cornerRadius: 10, tint: .orange, borderOpacity: 0.28)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
-            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
@@ -383,7 +355,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Text("PureShield")
                         .font(.headline.bold())
-                    Text("v5.0")
+                    Text("v5.1")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -420,6 +392,7 @@ struct ContentView: View {
                 pill("DNS Filter", active: engine.status.dnsActive, detail: engine.status.dnsActive ? "Active" : "Default")
                 pill("Watchdog Daemon", active: engine.status.watchdogActive, detail: engine.status.watchdogActive ? "30s auto-heal" : "Off")
                 pill("Browser DoH Lock", active: engine.status.browserPolicyActive, detail: engine.status.browserPolicyActive ? "All \(engine.status.lockedBrowserCount)/\(max(1, engine.status.installedBrowserCount)) locked" : "\(engine.status.lockedBrowserCount)/\(max(1, engine.status.installedBrowserCount)) locked")
+                    .help(engine.status.browserBreakdown)
                 pill("Hosts Blocklist", active: engine.status.hostsActive, detail: engine.status.hostsActive ? "\(ShieldEngine.formatCount(engine.status.blockedDomainCount)) lines" : "Empty")
             }
 
@@ -428,10 +401,10 @@ struct ContentView: View {
                     engine.enableFullProtection()
                 } label: {
                     HStack(spacing: 8) {
-                        if engine.isBusy {
+                        if engine.isBusy && engine.busyAction == .enabling {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(engine.busyText.isEmpty ? "Working…" : engine.busyText)
+                            Text(engine.busyText.isEmpty ? "Applying…" : engine.busyText)
                                 .font(.subheadline.weight(.semibold))
                         } else {
                             Image(systemName: "lock.shield.fill")
@@ -447,18 +420,84 @@ struct ContentView: View {
                 .disabled(engine.isBusy)
 
                 Button {
-                    engine.disableProtection()
+                    engine.showDisableGate.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: engine.isCooldownLocked ? "hourglass" : "shield.slash")
-                        Text(engine.isCooldownLocked ? engine.remainingCooldownText : "Disable")
-                            .font(.subheadline)
+                        if engine.isBusy && engine.busyAction == .disabling {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Removing…")
+                                .font(.subheadline)
+                        } else {
+                            Image(systemName: engine.isCooldownLocked ? "hourglass" : "shield.slash")
+                            Text(engine.isCooldownLocked ? engine.remainingCooldownText : "Disable")
+                                .font(.subheadline)
+                        }
                     }
                     .padding(.vertical, 8)
                     .padding(.horizontal, 12)
                 }
                 .buttonStyle(.bordered)
                 .disabled(engine.isBusy || engine.status.level == .off || engine.isCooldownLocked)
+            }
+
+            if engine.showDisableGate {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Pause before disabling — why turn PureShield off?")
+                        .font(.caption.weight(.semibold))
+                    TextField("Brief reason (optional, sent to webhook if set)", text: $engine.disableReason)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    HStack {
+                        Button("Urge Reset (60s)") {
+                            engine.showDisableGate = false
+                            engine.activeTab = 2
+                            engine.startUrgeReset()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.small)
+                        Spacer()
+                        Button("Cancel") {
+                            engine.showDisableGate = false
+                            engine.disableReason = ""
+                        }
+                        .controlSize(.small)
+                        Button("Confirm Disable") {
+                            engine.disableProtection()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .liquidGlass(cornerRadius: 12, tint: .orange, borderOpacity: 0.35)
+            }
+
+            if engine.status.watchdogOutdated || (engine.status.watchdogActive && !engine.status.configImmutable) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .foregroundColor(.orange)
+                    Text("Live daemon or config.json lock is outdated — click Update / Re-lock All to deploy v5.1.")
+                        .font(.caption2)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(8)
+                .liquidGlass(cornerRadius: 10, tint: .orange, borderOpacity: 0.28)
+            }
+
+            if engine.status.vpnDetected || !engine.status.installedVPNApps.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "network.badge.shield.half.filled")
+                        .foregroundColor(.orange)
+                    Text(vpnWarningText)
+                        .font(.caption2)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(8)
+                .liquidGlass(cornerRadius: 10, tint: .orange, borderOpacity: 0.28)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -506,6 +545,11 @@ struct ContentView: View {
                     .font(.caption)
                 Toggle("Immutable File Lock (chflags uchg)", isOn: $engine.enableImmutableFlags)
                     .font(.caption)
+                Toggle("Launch PureShield at Login (menu bar)", isOn: Binding(
+                    get: { engine.launchAtLogin },
+                    set: { engine.toggleLaunchAtLogin($0) }
+                ))
+                .font(.caption)
 
                 Divider()
 
@@ -631,9 +675,19 @@ struct ContentView: View {
                     Label("Encrypted DNS (macOS 27.3)", systemImage: "lock.icloud")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Text(engine.status.encryptedDNSProxy ?? "UDP Port 53")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(engine.status.encryptedDNSProxy == nil ? .orange : .green)
+                    if engine.status.encryptedDNSRunning {
+                        Text("DoH Active (127.0.0.1:53)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.green)
+                    } else if let proxy = engine.status.encryptedDNSProxy {
+                        Text("\(proxy) idle (UDP 53)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.orange)
+                    } else {
+                        Text("UDP Port 53")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.orange)
+                    }
                 }
                 if engine.status.encryptedDNSProxy == nil {
                     HStack(spacing: 8) {
@@ -646,6 +700,19 @@ struct ContentView: View {
                         .controlSize(.mini)
                         .buttonStyle(.bordered)
                     }
+                } else if engine.status.encryptedDNSRunning {
+                    Button("Stop DoH Proxy Daemon") {
+                        engine.removeCloudflaredDoH()
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("Start Encrypted DoH Daemon (cloudflared)") {
+                        engine.installCloudflaredDoH()
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.cyan)
                 }
                 Divider()
                 HStack {
