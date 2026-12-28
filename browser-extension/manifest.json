@@ -1,11 +1,16 @@
 {
   "manifest_version": 3,
   "name": "PureShield Social Feed Filter",
-  "version": "1.0.0",
-  "description": "Hides NSFW-tagged posts and sensitive media on Reddit and X.",
+  "version": "2.0.0",
+  "description": "Blurs and hides NSFW-tagged posts and sensitive media warnings on Reddit, X, and Instagram web.",
   "content_scripts": [
     {
-      "matches": ["*://*.reddit.com/*", "*://x.com/*"],
+      "matches": [
+        "*://*.reddit.com/*",
+        "*://x.com/*",
+        "*://twitter.com/*",
+        "*://*.instagram.com/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

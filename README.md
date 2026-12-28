@@ -78,6 +78,12 @@ sudo bash linux/pureshield.sh disable
 
 ---
 
+## Make It Virtually Unbeatable (Free Multi-Device Stack)
+
+Pair **PureShield** with a friend's **`ntfy.sh`** phone alert, **iPhone Screen Time / Android Private DNS**, and **router-level `1.1.1.3`** — see the full 3-minute guide in [`docs/MULTI_DEVICE_SETUP.md`](docs/MULTI_DEVICE_SETUP.md).
+
+---
+
 ## License
 
 [MIT](LICENSE)
