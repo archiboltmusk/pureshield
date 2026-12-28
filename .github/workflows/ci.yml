@@ -17,7 +17,7 @@ jobs:
           cp Info.plist build/PureShield.app/Contents/Info.plist
           cp AppIcon.icns build/PureShield.app/Contents/Resources/AppIcon.icns
           swiftc -O -parse-as-library \
-            -framework SwiftUI -framework AppKit -framework Combine -framework UniformTypeIdentifiers -framework ServiceManagement \
+            -framework SwiftUI -framework AppKit -framework Combine -framework UniformTypeIdentifiers -framework ServiceManagement -framework CryptoKit \
             PureShieldApp.swift ContentView.swift ShieldEngine.swift \
             -o build/PureShield.app/Contents/MacOS/PureShield
           codesign --force --deep --sign - build/PureShield.app

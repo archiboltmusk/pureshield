@@ -25,7 +25,7 @@ struct PureShieldApp: App {
                             .foregroundColor(menuColor)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("PureShield v5.2")
+                        Text("PureShield v6.0")
                             .font(.subheadline.bold())
                             .foregroundColor(.primary)
                         Text("\(engine.status.level.title) • \(engine.status.activeLayerCount)/4 layers")

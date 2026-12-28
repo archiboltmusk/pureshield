@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ServiceManagement
+import CryptoKit
 
 enum ShieldConfig {
     static let beginMarker = "# BEGIN PURESHIELD MANAGED BLOCK"
@@ -175,6 +176,18 @@ final class ShieldEngine: ObservableObject {
     @Published var tick: Date = Date()
     @Published var activeTab: Int = 0
 
+    // v6.0 Accountability, Schedule & Distraction Packs
+    @Published var partnerPINHash: String = ""
+    @Published var partnerPINSalt: String = ""
+    @Published var partnerPINInput: String = ""
+    @Published var disablePINInput: String = ""
+    @Published var strictScheduleEnabled: Bool = false
+    @Published var strictStartHour: Int = 23
+    @Published var strictEndHour: Int = 6
+    @Published var blockReddit: Bool = false
+    @Published var blockX: Bool = false
+    @Published var blockInstagram: Bool = false
+
     // Streak & Urge Reset
     @Published var streakStartDate: Date = Date()
     @Published var urgeSecondsRemaining: Int = 0
@@ -188,6 +201,14 @@ final class ShieldEngine: ObservableObject {
     private let streakKey = "pureshield.streakStartDate"
     private let lockRemovalKey = "pureshield.lockProfileRemoval"
     private let onboardingKey = "pureshield.hasCompletedOnboarding"
+    private let pinHashKey = "pureshield.partnerPINHash"
+    private let pinSaltKey = "pureshield.partnerPINSalt"
+    private let strictEnabledKey = "pureshield.strictScheduleEnabled"
+    private let strictStartKey = "pureshield.strictStartHour"
+    private let strictEndKey = "pureshield.strictEndHour"
+    private let blockRedditKey = "pureshield.blockReddit"
+    private let blockXKey = "pureshield.blockX"
+    private let blockInstagramKey = "pureshield.blockInstagram"
 
     init() {
         loadPreferences()
@@ -207,6 +228,14 @@ final class ShieldEngine: ObservableObject {
         lockProfileRemoval = defaults.bool(forKey: lockRemovalKey)
         hasCompletedOnboarding = defaults.bool(forKey: onboardingKey) || (defaults.object(forKey: streakKey) != nil)
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        partnerPINHash = defaults.string(forKey: pinHashKey) ?? ""
+        partnerPINSalt = defaults.string(forKey: pinSaltKey) ?? ""
+        strictScheduleEnabled = defaults.bool(forKey: strictEnabledKey)
+        strictStartHour = defaults.object(forKey: strictStartKey) != nil ? defaults.integer(forKey: strictStartKey) : 23
+        strictEndHour = defaults.object(forKey: strictEndKey) != nil ? defaults.integer(forKey: strictEndKey) : 6
+        blockReddit = defaults.bool(forKey: blockRedditKey)
+        blockX = defaults.bool(forKey: blockXKey)
+        blockInstagram = defaults.bool(forKey: blockInstagramKey)
         if let d = defaults.object(forKey: streakKey) as? Date {
             streakStartDate = d
         } else {
@@ -226,6 +255,14 @@ final class ShieldEngine: ObservableObject {
         defaults.set(streakStartDate, forKey: streakKey)
         defaults.set(lockProfileRemoval, forKey: lockRemovalKey)
         defaults.set(hasCompletedOnboarding, forKey: onboardingKey)
+        defaults.set(partnerPINHash, forKey: pinHashKey)
+        defaults.set(partnerPINSalt, forKey: pinSaltKey)
+        defaults.set(strictScheduleEnabled, forKey: strictEnabledKey)
+        defaults.set(strictStartHour, forKey: strictStartKey)
+        defaults.set(strictEndHour, forKey: strictEndKey)
+        defaults.set(blockReddit, forKey: blockRedditKey)
+        defaults.set(blockX, forKey: blockXKey)
+        defaults.set(blockInstagram, forKey: blockInstagramKey)
     }
 
     func handleTimerTick(_ now: Date) {
@@ -257,6 +294,85 @@ final class ShieldEngine: ObservableObject {
         onboardingStep = 0
         hasCompletedOnboarding = false
         savePreferences()
+    }
+
+    var hasPartnerPIN: Bool {
+        !partnerPINHash.isEmpty && !partnerPINSalt.isEmpty
+    }
+
+    var isStrictWindowActive: Bool {
+        guard strictScheduleEnabled else { return false }
+        let hour = Calendar.current.component(.hour, from: tick)
+        if strictStartHour == strictEndHour { return true }
+        if strictStartHour < strictEndHour {
+            return hour >= strictStartHour && hour < strictEndHour
+        } else {
+            return hour >= strictStartHour || hour < strictEndHour
+        }
+    }
+
+    var disableBlockedReason: String? {
+        if isCooldownLocked {
+            return "Root cooldown active. Unlocks in \(remainingCooldownText)."
+        }
+        if isStrictWindowActive {
+            return String(format: "Nightly Strict Lock active (%02d:00–%02d:00).", strictStartHour, strictEndHour)
+        }
+        return nil
+    }
+
+    var packDomains: [String] {
+        var list: [String] = []
+        if blockReddit {
+            list += ["reddit.com", "old.reddit.com", "redd.it"]
+        }
+        if blockX {
+            list += ["x.com", "twitter.com", "t.co"]
+        }
+        if blockInstagram {
+            list += ["instagram.com", "i.instagram.com"]
+        }
+        return list
+    }
+
+    private static func hashPIN(_ pin: String, salt: String) -> String {
+        let data = Data("\(salt):\(pin)".utf8)
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func setPartnerPIN(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4, trimmed.count <= 8, trimmed.allSatisfy({ $0.isNumber }) else {
+            setMessage("Partner PIN must be 4 to 8 digits.", error: true)
+            return
+        }
+        let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        partnerPINSalt = salt
+        partnerPINHash = Self.hashPIN(trimmed, salt: salt)
+        partnerPINInput = ""
+        savePreferences()
+        setMessage("Partner PIN locked. Disabling PureShield now requires this PIN.", error: false)
+    }
+
+    func verifyPartnerPIN(_ raw: String) -> Bool {
+        guard hasPartnerPIN else { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.hashPIN(trimmed, salt: partnerPINSalt) == partnerPINHash
+    }
+
+    func clearPartnerPIN(confirming currentPIN: String) {
+        guard hasPartnerPIN else { return }
+        guard verifyPartnerPIN(currentPIN) else {
+            setMessage("Incorrect Partner PIN. Ask your accountability partner to unlock.", error: true)
+            return
+        }
+        partnerPINHash = ""
+        partnerPINSalt = ""
+        partnerPINInput = ""
+        disablePINInput = ""
+        savePreferences()
+        setMessage("Partner PIN removed.", error: false)
     }
 
     func resetStreak() {
@@ -480,7 +596,7 @@ final class ShieldEngine: ObservableObject {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
-            req.httpBody = "PureShield v5.2 test alert — tamper notifications are working.".data(using: .utf8)
+            req.httpBody = "PureShield v6.0 test alert — tamper notifications are working.".data(using: .utf8)
             do {
                 let (_, response) = try await URLSession.shared.data(for: req)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
@@ -491,6 +607,33 @@ final class ShieldEngine: ObservableObject {
                 }
             } catch {
                 self.setMessage("Webhook failed: \(error.localizedDescription)", error: true)
+            }
+        }
+    }
+
+    func sendDailySummaryWebhook() {
+        let cleaned = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let url = URL(string: cleaned) else {
+            setMessage("Add a webhook URL in Tools & Sync first to send check-ins.", error: true)
+            return
+        }
+        let body = "PureShield Daily Check-In: \(status.level.title) (\(status.activeLayerCount)/4 layers) • \(streakDays)d \(streakHours)h clean • \(status.tamperEvents.count) tamper event(s) logged."
+        setMessage("Sending daily check-in…", error: false)
+        Task {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 10
+            req.httpBody = body.data(using: .utf8)
+            do {
+                let (_, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    self.setMessage("Daily check-in sent to your partner (HTTP \(http.statusCode)).", error: false)
+                } else {
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    self.setMessage("Check-in returned HTTP \(code).", error: true)
+                }
+            } catch {
+                self.setMessage("Check-in failed: \(error.localizedDescription)", error: true)
             }
         }
     }
@@ -883,7 +1026,7 @@ final class ShieldEngine: ObservableObject {
 
         if next.watchdogActive,
            let wd = try? String(contentsOfFile: ShieldConfig.watchdogScriptPath, encoding: .utf8) {
-            next.watchdogOutdated = !wd.contains("PureShield v5.2")
+            next.watchdogOutdated = !wd.contains("PureShield v6.0")
         }
         if FileManager.default.fileExists(atPath: ShieldConfig.configPath) {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: ShieldConfig.configPath),
@@ -952,7 +1095,7 @@ final class ShieldEngine: ObservableObject {
         let wantBrowserLock = enableBrowserDoHLock
         let wantCommunity = fetchCommunityBlocklist
         let wantImmutable = enableImmutableFlags
-        let userDomains = customDomains
+        let userDomains = Array(Set(customDomains + packDomains)).sorted()
         let cooldown = cooldownMinutes
         let existingEpoch = status.rootUnlockEpoch
         let cleanedWebhook = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1127,8 +1270,12 @@ final class ShieldEngine: ObservableObject {
 
     func disableProtection() {
         guard !isBusy else { return }
-        if isCooldownLocked {
-            setMessage("Root cooldown active. Unlocks in \(remainingCooldownText).", error: true)
+        if let blocked = disableBlockedReason {
+            setMessage(blocked, error: true)
+            return
+        }
+        if hasPartnerPIN && !verifyPartnerPIN(disablePINInput) {
+            setMessage("Incorrect Partner PIN. Disabling PureShield is locked.", error: true)
             return
         }
         isBusy = true
@@ -1137,7 +1284,8 @@ final class ShieldEngine: ObservableObject {
         lastMessage = nil
         let reasonText = disableReason.trimmingCharacters(in: .whitespacesAndNewlines)
         showDisableGate = false
-        disableReason = "" 
+        disableReason = ""
+        disablePINInput = "" 
 
         let services = status.activeNetworkServices.isEmpty ? ["Wi-Fi"] : status.activeNetworkServices
         let cleanedWebhook = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1293,7 +1441,7 @@ final class ShieldEngine: ObservableObject {
         let escapedHook = webhookURL.replacingOccurrences(of: "'", with: "'\\''")
         return """
         #!/bin/bash
-        # PureShield v5.2 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
+        # PureShield v6.0 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
         BLOCK_FILE="\(ShieldConfig.hostsBlockPath)"
         CACHE_FILE="\(ShieldConfig.blocklistCachePath)"
         CUSTOM_FILE="\(ShieldConfig.customDomainsFilePath)"

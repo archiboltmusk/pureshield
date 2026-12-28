@@ -355,7 +355,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Text("PureShield")
                         .font(.headline.bold())
-                    Text("v5.2")
+                    Text("v6.0")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -429,8 +429,8 @@ struct ContentView: View {
                             Text("Removing…")
                                 .font(.subheadline)
                         } else {
-                            Image(systemName: engine.isCooldownLocked ? "hourglass" : "shield.slash")
-                            Text(engine.isCooldownLocked ? engine.remainingCooldownText : "Disable")
+                            Image(systemName: engine.disableBlockedReason != nil ? "hourglass" : (engine.hasPartnerPIN ? "lock.fill" : "shield.slash"))
+                            Text(engine.isCooldownLocked ? engine.remainingCooldownText : (engine.isStrictWindowActive ? "Night Lock" : "Disable"))
                                 .font(.subheadline)
                         }
                     }
@@ -438,7 +438,7 @@ struct ContentView: View {
                     .padding(.horizontal, 12)
                 }
                 .buttonStyle(.bordered)
-                .disabled(engine.isBusy || engine.status.level == .off || engine.isCooldownLocked)
+                .disabled(engine.isBusy || engine.status.level == .off || engine.disableBlockedReason != nil)
             }
 
             if engine.showDisableGate {
@@ -448,6 +448,11 @@ struct ContentView: View {
                     TextField("Brief reason (optional, sent to webhook if set)", text: $engine.disableReason)
                         .textFieldStyle(.roundedBorder)
                         .font(.caption)
+                    if engine.hasPartnerPIN {
+                        SecureField("Enter Partner PIN to unlock disable", text: $engine.disablePINInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                    }
                     HStack {
                         Button("Urge Reset (60s)") {
                             engine.showDisableGate = false
@@ -461,6 +466,7 @@ struct ContentView: View {
                         Button("Cancel") {
                             engine.showDisableGate = false
                             engine.disableReason = ""
+                            engine.disablePINInput = ""
                         }
                         .controlSize(.small)
                         Button("Confirm Disable") {
@@ -478,7 +484,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                         .foregroundColor(.orange)
-                    Text("Live daemon or config.json lock is outdated — click Update / Re-lock All to deploy v5.2.")
+                    Text("Live daemon or config.json lock is outdated — click Update / Re-lock All to deploy v6.0.")
                         .font(.caption2)
                         .lineLimit(2)
                     Spacer()
@@ -569,6 +575,62 @@ struct ContentView: View {
                     .onChange(of: engine.cooldownMinutes) { _, _ in
                         engine.savePreferences()
                     }
+                }
+
+                Divider()
+
+                Toggle("Nightly Strict Lock Window", isOn: $engine.strictScheduleEnabled)
+                    .font(.caption)
+                    .onChange(of: engine.strictScheduleEnabled) { _, _ in
+                        engine.savePreferences()
+                    }
+                if engine.strictScheduleEnabled {
+                    HStack(spacing: 8) {
+                        Text("Disable blocked")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Picker("From", selection: $engine.strictStartHour) {
+                            ForEach(0..<24, id: \.self) { h in
+                                Text(String(format: "%02d:00", h)).tag(h)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 74)
+                        .onChange(of: engine.strictStartHour) { _, _ in engine.savePreferences() }
+                        Text("to")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Picker("To", selection: $engine.strictEndHour) {
+                            ForEach(0..<24, id: \.self) { h in
+                                Text(String(format: "%02d:00", h)).tag(h)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 74)
+                        .onChange(of: engine.strictEndHour) { _, _ in engine.savePreferences() }
+                    }
+                }
+            }
+            .padding(12)
+            .liquidGlass(cornerRadius: 16)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Distraction Block Packs", systemImage: "square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                Text("Applied to /etc/hosts when you click Update / Re-lock All.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                HStack(spacing: 12) {
+                    Toggle("Reddit", isOn: $engine.blockReddit)
+                        .font(.caption)
+                        .onChange(of: engine.blockReddit) { _, _ in engine.savePreferences() }
+                    Toggle("X / Twitter", isOn: $engine.blockX)
+                        .font(.caption)
+                        .onChange(of: engine.blockX) { _, _ in engine.savePreferences() }
+                    Toggle("Instagram", isOn: $engine.blockInstagram)
+                        .font(.caption)
+                        .onChange(of: engine.blockInstagram) { _, _ in engine.savePreferences() }
                 }
             }
             .padding(12)
@@ -665,6 +727,41 @@ struct ContentView: View {
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
+                }
+            }
+            .padding(12)
+            .liquidGlass(cornerRadius: 16)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Accountability Partner PIN Lock", systemImage: "key.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(engine.hasPartnerPIN ? "Locked" : "Not set")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(engine.hasPartnerPIN ? .green : .secondary)
+                }
+                Text("Stored locally as a salted SHA-256 hash. Have a trusted friend set this 4–8 digit PIN to lock Disable.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                HStack {
+                    SecureField(engine.hasPartnerPIN ? "Enter PIN to remove" : "4–8 digit PIN", text: $engine.partnerPINInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    if engine.hasPartnerPIN {
+                        Button("Remove PIN") {
+                            engine.clearPartnerPIN(confirming: engine.partnerPINInput)
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    } else {
+                        Button("Set PIN") {
+                            engine.setPartnerPIN(engine.partnerPINInput)
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                    }
                 }
             }
             .padding(12)
@@ -807,6 +904,15 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                     }
                 }
+
+                Button {
+                    engine.sendDailySummaryWebhook()
+                } label: {
+                    Label("Send Daily Check-In", systemImage: "paperplane.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             .padding(18)
             .frame(maxWidth: .infinity)
