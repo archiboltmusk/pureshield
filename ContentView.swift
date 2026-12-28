@@ -355,7 +355,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Text("PureShield")
                         .font(.headline.bold())
-                    Text("v5.1")
+                    Text("v5.2")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -478,7 +478,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                         .foregroundColor(.orange)
-                    Text("Live daemon or config.json lock is outdated — click Update / Re-lock All to deploy v5.1.")
+                    Text("Live daemon or config.json lock is outdated — click Update / Re-lock All to deploy v5.2.")
                         .font(.caption2)
                         .lineLimit(2)
                     Spacer()

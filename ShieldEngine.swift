@@ -422,7 +422,7 @@ final class ShieldEngine: ObservableObject {
             self.busyText = ""
             self.refreshStatus()
             if result.0 {
-                self.setMessage("Encrypted cloudflared DoH proxy daemon installed (127.0.0.1:53).", error: false)
+                self.setMessage("cloudflared DoH daemon installed. Set DNS to 127.0.0.1 to route traffic through it (check /var/log/pureshield-doh.err if port 53 is busy).", error: false)
             } else {
                 self.setMessage(result.1, error: true)
             }
@@ -480,7 +480,7 @@ final class ShieldEngine: ObservableObject {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.timeoutInterval = 10
-            req.httpBody = "PureShield v5.1 test alert — tamper notifications are working.".data(using: .utf8)
+            req.httpBody = "PureShield v5.2 test alert — tamper notifications are working.".data(using: .utf8)
             do {
                 let (_, response) = try await URLSession.shared.data(for: req)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
@@ -883,7 +883,7 @@ final class ShieldEngine: ObservableObject {
 
         if next.watchdogActive,
            let wd = try? String(contentsOfFile: ShieldConfig.watchdogScriptPath, encoding: .utf8) {
-            next.watchdogOutdated = !wd.contains("PureShield v5.1")
+            next.watchdogOutdated = !wd.contains("PureShield v5.2")
         }
         if FileManager.default.fileExists(atPath: ShieldConfig.configPath) {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: ShieldConfig.configPath),
@@ -1293,7 +1293,7 @@ final class ShieldEngine: ObservableObject {
         let escapedHook = webhookURL.replacingOccurrences(of: "'", with: "'\\''")
         return """
         #!/bin/bash
-        # PureShield v5.1 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
+        # PureShield v5.2 Root Watchdog — DNS, hosts, VPN tunnel alert & policy drift — strict provider, tamper logging, webhook alerts & 7-day auto-refresh
         BLOCK_FILE="\(ShieldConfig.hostsBlockPath)"
         CACHE_FILE="\(ShieldConfig.blocklistCachePath)"
         CUSTOM_FILE="\(ShieldConfig.customDomainsFilePath)"
